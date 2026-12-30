@@ -5,11 +5,12 @@ from pathlib import Path
 import httpx2
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 import local_db  # noqa: E402
-from support import FIXTURES, AuthClient, Database  # noqa: E402
+from support import FIXTURES, Admission, AuthClient, Backend, Database, Recorder  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -38,11 +39,45 @@ def http():
 
 
 @pytest.fixture
-def auth(stack, http, db):
-    """Auth API client for synthetic identities, which are removed after the test."""
+def admission(db):
+    """Invitations for synthetic people. They and their accounts are removed after the test."""
     db.delete_test_users()
-    yield AuthClient(stack, http)
+    yield Admission(db)
     db.delete_test_users()
+
+
+@pytest.fixture
+def auth(stack, http, admission):
+    return AuthClient(stack, http, admission)
+
+
+@pytest.fixture
+def backend_env(stack, monkeypatch):
+    """Point the application at the verified local stack, whatever a local .env file says."""
+    from app.config import get_settings
+
+    for name, value in {
+        "APP_ENV": "test",
+        "LOG_LEVEL": "INFO",
+        "SUPABASE_URL": stack.api_url,
+        "SUPABASE_PUBLISHABLE_KEY": stack.anon_key,
+        "LOGIN_MIN_SECONDS": "0.5",
+    }.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def backend(backend_env, admission):
+    """The real application, talking to the real local Auth and Data APIs."""
+    from app.main import create_app
+
+    recorder = Recorder()
+    app = create_app(recorder)
+    with TestClient(app) as client:
+        yield Backend(app, client, recorder)
 
 
 @pytest.fixture

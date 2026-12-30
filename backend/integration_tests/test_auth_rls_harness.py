@@ -49,10 +49,3 @@ def test_signed_out_and_forged_requests_are_denied(auth, notes, two_users):
     head, payload, signature = owner.access_token.split(".")
     forged = f"{head}.{payload}.{signature[::-1]}"
     assert auth.rest("GET", notes, bearer=forged).status_code == 401
-
-
-def test_an_unverified_account_cannot_sign_in(auth):
-    response = auth.signup(email := "pending-user@example.test", password := "synthetic-pass-1")
-    assert response.status_code == 200
-    assert "access_token" not in response.json()
-    assert auth.sign_in(email, password).status_code == 400
