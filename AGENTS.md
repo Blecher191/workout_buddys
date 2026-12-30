@@ -46,6 +46,14 @@ These are role boundaries, not an instruction to launch additional agents. Deleg
 - Verify results before claiming completion.
 - Distinguish prepared configuration from applied infrastructure and verified deployments.
 
+## Database permissions
+
+- Within an assigned task, Builder may create and change application tables, migrations, grants, policies, functions, triggers and tests. DevOps may manage the local database environment, isolated CI databases, test schemas, fixtures and feasibility experiments. Coordinate shared files. These permissions do not activate backlog tasks.
+- No further approval is needed for these changes or resets of disposable local or isolated CI databases. Verify the target before every write and stop if isolation is uncertain. Reject hosted targets in test and reset scripts. Use synthetic data, keep hosted credentials separate and never commit or log secrets.
+- Use versioned migrations and least-privilege grants. Test access controls and cross-user denials. Keep prototypes out of product migrations.
+- Hosted Supabase access is limited to necessary read-only schema and configuration inspection. Preserve the existing public."Users" table. Obtain explicit Product Owner approval for the specific change before any hosted write, including migrations, data or Auth changes, permissions, configuration, resets or restores. Local success, PR approval and merging do not authorize hosted changes.
+- Before seeking hosted approval, provide the proposed changes, affected objects, test evidence, risks, backup needs and recovery plan. Existing installation, deployment and spending restrictions still apply.
+
 ## Handoff
 
 GitHub issues and pull requests are the shared project record. Separate agent chats do not automatically share context or wake one another.
