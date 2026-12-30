@@ -16,6 +16,7 @@ Branch protection is not configured by these files; this document describes the 
 Run checks appropriate to the change and record the commands and results in the pull request.
 For documentation-only changes, inspect links and run `git diff --check`.
 The Python backend has tests and the `Backend` Actions workflow. From `backend/`, run `python -m pip check`, `ruff check .`, `ruff format --check .`, and `pytest -q -W error` in the configured environment (see backend/README.md).
+Database, Auth and access-policy changes also need the integration tests in [docs/database-dev.md](docs/database-dev.md), which run in the `Database` workflow.
 CI runs on every pull request, including documentation-only changes, so the required `checks` status can always report. Do not replace the root placeholder npm test with a fake success.
 
 ## Credentials and dependencies
