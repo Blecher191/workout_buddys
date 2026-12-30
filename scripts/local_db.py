@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ID = "workout_buddys"
 DB_CONTAINER = f"supabase_db_{PROJECT_ID}"
 API_CONTAINER = f"supabase_kong_{PROJECT_ID}"
+# The CLI still names the mail container after Inbucket, although it runs Mailpit.
+MAIL_CONTAINER = f"supabase_inbucket_{PROJECT_ID}"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 # Synthetic invitation secrets start with this marker, so leaked ones can be found by pattern.
@@ -124,9 +126,10 @@ def verify_target() -> LocalStack:
     status = json.loads(supabase("status", "--output", "json", capture=True))
     db_port = require_loopback("DB_URL", status["DB_URL"])
     api_port = require_loopback("API_URL", status["API_URL"])
-    require_loopback("MAILPIT_URL", status["MAILPIT_URL"])
+    mail_port = require_loopback("MAILPIT_URL", status["MAILPIT_URL"])
     require_container_port(DB_CONTAINER, 5432, db_port)
     require_container_port(API_CONTAINER, 8000, api_port)
+    require_container_port(MAIL_CONTAINER, 8025, mail_port)
     return LocalStack(
         api_url=status["API_URL"],
         mail_url=status["MAILPIT_URL"],
@@ -177,8 +180,10 @@ def main(argv: list[str]) -> int:
         stack = verify_target()
         print(f"Verified local target. API {stack.api_url}, email {stack.mail_url}")
     elif command == "stop":
-        # Deletes the local data volume too. The database is disposable by design.
-        supabase("stop", "--no-backup")
+        # Deletes the local data volume too. The database is disposable by design. The full target
+        # check needs a healthy stack, which cleanup cannot rely on, so name the project instead.
+        refuse_linked_project()
+        supabase("stop", "--project-id", PROJECT_ID, "--no-backup")
     elif command == "test":
         verify_target()
         return run_tests(rest)

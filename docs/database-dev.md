@@ -53,9 +53,11 @@ Confirmation emails are captured at <http://127.0.0.1:54324> and never delivered
 
 - the checkout is not linked to a hosted project;
 - the database, API and mail addresses are all loopback addresses, with no connection overrides;
-- the database and API ports are the ones published by this project's own containers, so a tunnel to a hosted database on `127.0.0.1` is rejected.
+- the database, API and mail ports are the ones published by this project's own containers, so a tunnel to a hosted service on `127.0.0.1` is rejected.
 
 The tests then compare the Postgres cluster identifier over the connection with the one inside the container before their first write. Child processes never receive `SUPABASE_*` or `PG*` variables from your shell, except the image registry override below.
+
+`stop` also refuses to run in a linked checkout, and deletes data for this project's local stack only.
 
 Use this script rather than calling `supabase` directly. The CLI on its own does not make these checks.
 

@@ -15,7 +15,7 @@ LOCAL_STATUS = {
 }
 
 
-def container(port, project=local_db.PROJECT_ID):
+def container(port, project=local_db.PROJECT_ID, api_port="54321", mail_port="54324"):
     return json.dumps(
         [
             {
@@ -23,7 +23,8 @@ def container(port, project=local_db.PROJECT_ID):
                 "NetworkSettings": {
                     "Ports": {
                         "5432/tcp": [{"HostIp": "0.0.0.0", "HostPort": port}],
-                        "8000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "54321"}],
+                        "8000/tcp": [{"HostIp": "0.0.0.0", "HostPort": api_port}],
+                        "8025/tcp": [{"HostIp": "0.0.0.0", "HostPort": mail_port}],
                     }
                 },
             }
@@ -70,16 +71,27 @@ def test_rejects_addresses_that_are_not_local(fake_tools, status):
     assert "pw" not in str(excinfo.value)
 
 
-def test_rejects_a_local_port_that_is_not_our_container(fake_tools):
-    # For example, an SSH tunnel to a hosted database listening on 127.0.0.1.
-    fake_tools(inspect=container("55555"))
-    with pytest.raises(UnsafeTargetError, match="not published"):
+@pytest.mark.parametrize("name", ["DB_URL", "API_URL", "MAILPIT_URL"])
+def test_rejects_a_local_port_that_is_not_our_container(fake_tools, name):
+    # For example, an SSH tunnel to a hosted service listening on 127.0.0.1.
+    port = str(local_db.urlsplit(LOCAL_STATUS[name]).port)
+    fake_tools({name: LOCAL_STATUS[name].replace(port, "59999")})
+    with pytest.raises(UnsafeTargetError, match="Port 59999 is not published"):
         local_db.verify_target()
 
 
-def test_rejects_another_projects_container(fake_tools):
-    fake_tools(inspect=container("54322", project="something_else"))
-    with pytest.raises(UnsafeTargetError, match="does not belong"):
+@pytest.mark.parametrize(
+    "foreign", [local_db.DB_CONTAINER, local_db.API_CONTAINER, local_db.MAIL_CONTAINER]
+)
+def test_rejects_another_projects_container(fake_tools, monkeypatch, foreign):
+    fake_tools()
+
+    def inspect(args, **kwargs):
+        project = "something_else" if args[-1] == foreign else local_db.PROJECT_ID
+        return container("54322", project=project)
+
+    monkeypatch.setattr(local_db, "_run", inspect)
+    with pytest.raises(UnsafeTargetError, match=f"{foreign} does not belong"):
         local_db.verify_target()
 
 
@@ -103,6 +115,23 @@ def test_a_rejected_target_is_never_reset(fake_tools, monkeypatch):
     with pytest.raises(UnsafeTargetError):
         local_db.main(["reset"])
     assert all("reset" not in args for args in commands)
+
+
+def test_stop_deletes_only_this_projects_data_and_never_from_a_linked_checkout(
+    fake_tools, monkeypatch
+):
+    root = fake_tools()
+    commands = []
+    monkeypatch.setattr(local_db, "supabase", lambda *args, **kwargs: commands.append(args))
+    local_db.main(["stop"])
+    assert commands == [("stop", "--project-id", local_db.PROJECT_ID, "--no-backup")]
+
+    commands.clear()
+    (root / "supabase" / ".temp").mkdir(parents=True)
+    (root / "supabase" / ".temp" / "project-ref").write_text("abcdefghijklmnop")
+    with pytest.raises(UnsafeTargetError, match="linked"):
+        local_db.main(["stop"])
+    assert commands == []
 
 
 def test_hosted_settings_do_not_reach_child_processes(monkeypatch):
