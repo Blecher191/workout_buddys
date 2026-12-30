@@ -95,10 +95,54 @@ def test_rejects_another_projects_container(fake_tools, monkeypatch, foreign):
         local_db.verify_target()
 
 
-def test_rejects_a_checkout_linked_to_a_hosted_project(fake_tools):
+@pytest.mark.parametrize("described", ["[]", "[{}]", "{}", "not json", "[null]"])
+def test_rejects_a_container_docker_does_not_fully_describe(fake_tools, described):
+    fake_tools(inspect=described)
+    with pytest.raises(UnsafeTargetError, match="is incomplete"):
+        local_db.verify_target()
+
+
+@pytest.mark.parametrize("missing", ["Labels", "Ports"])
+def test_rejects_a_container_without_labels_or_ports(fake_tools, missing):
+    info = json.loads(container("54322"))
+    info[0]["Config" if missing == "Labels" else "NetworkSettings"][missing] = None
+    fake_tools(inspect=json.dumps(info))
+    with pytest.raises(UnsafeTargetError, match="does not belong|not published"):
+        local_db.verify_target()
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("config.jsonc", '{"project_id": "x", "remotes": {"production": {}}}'),
+        ("config.jsonc", '{"site_url": "http://127.0.0.1:3000", /* hosted */ "remotes" : {}}'),
+        ("config.json", '{"remotes": {}}'),
+        ("config.toml", 'project_id = "x"'),
+    ],
+)
+def test_rejects_configuration_for_a_hosted_project(fake_tools, name, text):
+    root = fake_tools()
+    (root / "supabase").mkdir()
+    (root / "supabase" / name).write_text(text)
+    with pytest.raises(UnsafeTargetError, match=name):
+        local_db.verify_target()
+
+
+def test_accepts_the_committed_configuration(fake_tools):
+    # Its comments mention "remotes", which must not count.
+    text = (local_db.ROOT / "supabase" / "config.jsonc").read_text(encoding="utf-8")
+    assert '"remotes"' in text
+    root = fake_tools()
+    (root / "supabase").mkdir()
+    (root / "supabase" / "config.jsonc").write_text(text, encoding="utf-8")
+    assert local_db.verify_target().api_url == LOCAL_STATUS["API_URL"]
+
+
+@pytest.mark.parametrize("link_file", ["project-ref", "linked-project.json", "pooler-url"])
+def test_rejects_a_checkout_linked_to_a_hosted_project(fake_tools, link_file):
     root = fake_tools()
     (root / "supabase" / ".temp").mkdir(parents=True)
-    (root / "supabase" / ".temp" / "project-ref").write_text("abcdefghijklmnop")
+    (root / "supabase" / ".temp" / link_file).write_text("abcdefghijklmnop")
     with pytest.raises(UnsafeTargetError, match="linked"):
         local_db.verify_target()
 
