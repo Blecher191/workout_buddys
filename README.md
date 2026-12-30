@@ -6,7 +6,9 @@ A personal workout tracker for up to 100 registered users, with flexible workout
 
 The backend foundation exists in [backend/](backend/README.md): a FastAPI service with a health endpoint, pinned dependencies, tests, and CI. There is no database schema, authentication, workout functionality, frontend, or deployment yet.
 
-The existing `package.json` is an initial npm placeholder. Its `npm test` command intentionally fails because no tests have been configured; it is not an application setup command.
+A disposable local Supabase stack with Auth and access-policy tests is described in [docs/database-dev.md](docs/database-dev.md). It is for development and CI only.
+
+The root `package.json` pins the Supabase CLI and is otherwise an npm placeholder. Its `npm test` command intentionally fails because no tests have been configured; it is not an application setup command.
 
 ## Proposed direction
 

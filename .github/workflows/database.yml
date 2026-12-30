@@ -1,0 +1,52 @@
+name: Database
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: database-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Runs against a disposable Supabase stack inside this runner. It uses no repository secrets and
+  # must never be given any: local_db.py rejects targets that are not this runner's own containers.
+  db-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - name: Install pinned dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          python -m pip install -r backend/requirements-integration.txt
+          python -m pip check
+      - name: Lint the database script
+        run: |
+          ruff check --config backend/pyproject.toml scripts
+          ruff format --check --config backend/pyproject.toml scripts
+      - name: Start a clean local stack
+        run: python scripts/local_db.py start
+      - name: First reset
+        run: python scripts/local_db.py reset
+      - name: Tests after the first reset
+        run: python scripts/local_db.py test -q
+      - name: Second reset
+        run: python scripts/local_db.py reset
+      - name: Tests after the second reset
+        run: python scripts/local_db.py test -q
+      - name: Stop and delete the stack
+        if: always()
+        run: python scripts/local_db.py stop
