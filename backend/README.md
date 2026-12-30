@@ -45,7 +45,8 @@ ruff format --check .
 pytest
 ```
 
-These same commands run in CI (`.github/workflows/backend.yml`).
+These same commands run in CI (`.github/workflows/backend.yml`). Database and access-policy tests are
+separate and need Docker: see [../docs/database-dev.md](../docs/database-dev.md).
 
 ## Configuration
 

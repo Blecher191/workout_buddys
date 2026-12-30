@@ -1,0 +1,6 @@
+# Local CLI state
+.branches
+.temp
+.env
+.env.*
+signing_keys.json
