@@ -1,0 +1,62 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  // Local development and CI only. See docs/database-dev.md.
+  // Do not add a "remotes" block, storage buckets or Edge Functions here without product-owner
+  // approval: the hosted project watches this repository and may deploy them.
+  "project_id": "workout_buddys",
+
+  "api": {
+    "enabled": true,
+    "port": 54321,
+    "schemas": ["public"],
+    "extra_search_path": ["public", "extensions"],
+    "max_rows": 1000,
+    // New tables get no Data API access until a migration grants it.
+    "auto_expose_new_tables": false
+  },
+
+  "db": {
+    "port": 54322,
+    "shadow_port": 54320,
+    // Matches the hosted project's major version.
+    "major_version": 17,
+    "migrations": { "enabled": true },
+    "seed": { "enabled": false }
+  },
+
+  // Captures outgoing email locally (Mailpit). Nothing is delivered.
+  "local_smtp": { "enabled": true, "port": 54324 },
+
+  "auth": {
+    "enabled": true,
+    "site_url": "http://127.0.0.1:3000",
+    "additional_redirect_urls": [],
+    "jwt_expiry": 3600,
+    "enable_signup": true,
+    "enable_anonymous_sign_ins": false,
+    "enable_manual_linking": false,
+    "minimum_password_length": 8,
+    // Raised so that concurrency tests are not throttled. Local values only.
+    "rate_limit": {
+      "email_sent": 10000,
+      "sign_in_sign_ups": 10000,
+      "token_verifications": 10000
+    },
+    "email": {
+      "enabled": true,
+      "enable_confirmations": true,
+      "double_confirm_changes": true,
+      "max_frequency": "1s"
+    },
+    // Phone sign-up is off, but Auth names existing accounts outright ("User already registered")
+    // unless both email and phone confirmations are on.
+    "sms": { "enabled": false, "enable_confirmations": true }
+  },
+
+  // Not used yet. Keeping them off makes start and reset faster.
+  "realtime": { "enabled": false },
+  "studio": { "enabled": false },
+  "storage": { "enabled": false },
+  "edge_runtime": { "enabled": false },
+  "analytics": { "enabled": false }
+}
