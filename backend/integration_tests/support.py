@@ -53,7 +53,16 @@ class Database:
 
     def delete_test_users(self):
         synthetic = (f"%@{EMAIL_DOMAIN}",)
-        self.execute("delete from auth.users where email like %s", synthetic)
+        # An account that owns a group cannot be deleted.
+        self.execute(
+            "delete from public.groups where owner_id in"
+            " (select id from auth.users where email like %s)",
+            synthetic,
+        )
+        # Auth replaces the address of an account that it only marks as deleted.
+        self.execute(
+            "delete from auth.users where email like %s or deleted_at is not null", synthetic
+        )
         self.execute("delete from private.app_invitations where email like %s", synthetic)
         self.execute("update private.registration_capacity set max_users = 100")
 
@@ -188,8 +197,9 @@ class AuthClient:
             "POST", "/admin/users", admin=True, body={**body, "user_metadata": metadata or {}}
         )
 
-    def admin_delete(self, user_id):
-        return self._auth("DELETE", f"/admin/users/{user_id}", admin=True)
+    def admin_delete(self, user_id, soft=False):
+        body = {"should_soft_delete": soft}
+        return self._auth("DELETE", f"/admin/users/{user_id}", admin=True, body=body)
 
     def admin_invite(self, email, metadata=None):
         return self._auth(

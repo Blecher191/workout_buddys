@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from functools import partial
 
 import leak_scan
+import psycopg
 import pytest
 from support import run_together
 
@@ -115,6 +116,15 @@ def friend(person):
 
 
 BOTH = pytest.mark.parametrize("by", ["code", "link_secret"])
+# Auth can delete an account, or mark it as deleted and keep its row.
+DELETIONS = pytest.mark.parametrize("soft", [False, True], ids=["hard", "soft"])
+
+
+def expire(db, invitation):
+    db.execute(
+        "update private.group_invitations set expires_at = clock_timestamp() where id = %s",
+        (invitation["id"],),
+    )
 
 
 # Groups
@@ -226,10 +236,7 @@ def test_expired_revoked_and_made_up_secrets_fail_alike(owner, friend, db, by):
     group = owner.create()
     revoked, expired = owner.invite(group), owner.invite(group)
     assert owner.revoke(group, revoked) == owner.revoke(group, revoked) == 204
-    db.execute(
-        "update private.group_invitations set expires_at = clock_timestamp() where id = %s",
-        (expired["id"],),
-    )
+    expire(db, expired)
     made_up = {"code": "0000-0000-0000", "link_secret": "x" * 43}
     answers = {
         friend.request("POST", "/join", {by: invitation[by]}).text
@@ -291,7 +298,7 @@ def test_the_number_of_uses_is_bounded(owner, max_uses):
 
 
 @BOTH
-def test_someone_who_left_can_return_with_the_same_invitation(owner, friend, person, by):
+def test_someone_who_left_can_return_with_the_same_invitation(owner, friend, person, db, by):
     group = owner.create()
     invitation = owner.invite(group, max_uses=1)
     friend.join(invitation)
@@ -304,10 +311,31 @@ def test_someone_who_left_can_return_with_the_same_invitation(owner, friend, per
     assert friend.join(invitation, by) == 200
     assert friend.membership(group) != before
     assert owner.uses(group, invitation) == 1
-    # But not once the invitation has been revoked.
+    # But not once the invitation has been revoked or has expired.
     friend.leave(group)
     owner.revoke(group, invitation)
     assert friend.join(invitation, by) == 404
+    another = owner.invite(group)
+    friend.join(another)
+    friend.leave(group)
+    expire(db, another)
+    assert friend.join(another, by) == 404
+    assert friend.groups() == {}
+
+
+def test_removing_a_membership_that_already_ended_does_nothing(owner, friend, db):
+    group = owner.create()
+    invitation = owner.invite(group)
+    friend.join(invitation)
+    old = friend.membership(group)
+    friend.leave(group)
+    # Also when the person returns at that moment: the owner acted on the earlier membership.
+    join = ("join_group", (digest(invitation["link_secret"]),))
+    assert finish_while_waiting(db, friend, *join, lambda: owner.remove(group, old)) == 204
+    current = friend.membership(group)
+    assert current != old
+    assert owner.remove(group, current) == 204
+    assert friend.join(invitation) == 404
 
 
 @BOTH
@@ -410,16 +438,163 @@ def test_deleting_a_group_keeps_workouts(owner, friend, auth, db):
         assert db.value(f"select count(*) from {table}") == 0, table
 
 
-def test_deleting_an_account_ends_its_memberships_and_its_own_groups(owner, friend, auth):
-    mine, theirs = owner.create("Mine"), friend.create("Theirs")
-    friend.join(owner.invite(mine))
-    invitation = friend.invite(theirs, max_uses=1)
-    owner.join(invitation)
-    assert auth.admin_delete(owner.id).status_code == 200
-    assert friend.groups() == {theirs: True}
-    assert len(friend.members(theirs)) == 1
+# Deleting accounts
+
+
+def add_records(auth, person_):
+    """A profile and a workout."""
+    auth.rest("POST", "profiles", session=person_.session, body={"id": person_.id})
+    workout = {"occurred_on": "2026-12-31", "notes": "mine"}
+    created = auth.rest("POST", "workout_sessions", session=person_.session, body=workout)
+    assert created.status_code == 201
+
+
+def records(db):
+    """Everything that deleting an account could change."""
+    tables = [
+        *("auth.users", "auth.identities", "auth.sessions", "auth.refresh_tokens"),
+        *("public.profiles", "public.workout_sessions", "public.groups"),
+        *("public.group_memberships", "private.app_invitations", "private.group_invitations"),
+        *("private.group_invitation_redemptions", "private.group_removals"),
+        *("private.group_join_attempts",),
+    ]
+    return {t: sorted(map(repr, db.execute(f"select * from {t}").fetchall())) for t in tables}
+
+
+@DELETIONS
+@pytest.mark.parametrize("alone", [True, False])
+def test_an_account_that_owns_a_group_cannot_be_deleted(owner, friend, auth, db, alone, soft):
+    group, joined = owner.create(), friend.create()
+    owner.join(friend.invite(joined))
+    invitation = owner.invite(group)
+    if not alone:
+        friend.join(invitation)
+    add_records(auth, owner)
+    before = records(db)
+    for _ in range(2):
+        assert auth.admin_delete(owner.id, soft).status_code == 500
+        assert records(db) == before
+    assert owner.groups() == {group: True, joined: False}
+
+
+def test_privileged_sql_cannot_delete_an_owner_either(owner, db):
+    group = owner.create()
+    before = records(db)
+    for statement in (
+        "delete from auth.users where id = %s",
+        "update auth.users set deleted_at = now() where id = %s",
+        # The owner's membership cannot disappear from under the group.
+        "delete from public.group_memberships where user_id = %s",
+    ):
+        with pytest.raises((psycopg.errors.RestrictViolation, psycopg.errors.ForeignKeyViolation)):
+            db.execute(statement, (owner.id,))
+        assert records(db) == before
+    assert owner.groups() == {group: True}
+
+
+@DELETIONS
+def test_an_account_can_be_deleted_once_every_group_is_resolved(owner, friend, auth, db, soft):
+    kept, unwanted, solo = (owner.create(name) for name in ("Kept", "Unwanted", "Solo"))
+    invitation = owner.invite(kept, max_uses=1)
+    friend.join(invitation)
+    friend.join(owner.invite(unwanted))
+    add_records(auth, owner)
+    add_records(auth, friend)
+    places = "select count(*) from auth.users where deleted_at is null"
+    accounts = db.value(places)
+
+    # Each group needs its own decision.
+    assert owner.transfer(kept, friend.membership(kept)) == 204
+    assert auth.admin_delete(owner.id, soft).status_code == 500
+    assert owner.delete(unwanted) == 204
+    assert auth.admin_delete(owner.id, soft).status_code == 500
+    assert owner.delete(solo) == 204
+    assert auth.admin_delete(owner.id, soft).status_code == 200
+
+    assert owner.request("GET", "").status_code == 403
+    assert friend.groups() == {kept: True}
+    assert friend.uses(kept, invitation) == 1
+    assert len(auth.rest("GET", "workout_sessions", session=friend.session).json()) == 1
+    # The account's place is free again, and its app invitation stays used.
+    assert db.value(places) == accounts - 1
+    email = (owner.session.email,)
+    assert db.value(
+        "select redeemed_at is not null from private.app_invitations where email = %s", email
+    )
+    if not soft:
+        assert len(friend.members(kept)) == 1
+        for table, column in (("profiles", "id"), ("workout_sessions", "user_id")):
+            count = f"select count(*) from public.{table} where {column} = %s"
+            assert db.value(count, (owner.id,)) == 0, table
+
+
+def test_deleting_a_members_account_ends_only_their_membership(owner, friend, auth):
+    group = owner.create()
+    invitation = owner.invite(group, max_uses=1)
+    friend.join(invitation)
+    assert auth.admin_delete(friend.id).status_code == 200
+    assert owner.groups() == {group: True}
+    assert len(owner.members(group)) == 1
     # A deleted account does not give its use back.
-    assert friend.uses(theirs, invitation) == 1
+    assert owner.uses(group, invitation) == 1
+
+
+def test_a_group_goes_only_to_a_current_member(owner, friend, person, auth):
+    group = owner.create()
+    invitation = owner.invite(group)
+    friend.join(invitation)
+    stale = friend.membership(group)
+    friend.leave(group)
+    friend.join(invitation)
+    deleted, marked = person("deleted"), person("marked")
+    gone = []
+    for member, soft in ((deleted, False), (marked, True)):
+        member.join(invitation)
+        gone.append(member.membership(group))
+        assert auth.admin_delete(member.id, soft).status_code == 200
+    for membership in (stale, *gone):
+        assert owner.transfer(group, membership) == 404
+    # Members and outsiders cannot resolve someone else's group.
+    assert friend.transfer(group, friend.membership(group)) == friend.delete(group) == 403
+    outsider = person("outsider")
+    assert outsider.transfer(group, stale) == outsider.delete(group) == 404
+    assert owner.groups() == {group: True}
+    assert auth.admin_delete(owner.id).status_code == 500
+
+
+@DELETIONS
+def test_a_resolution_or_deletion_that_fails_can_be_repeated(owner, friend, auth, db, soft):
+    first, second = owner.create("First"), owner.create("Second")
+    friend.join(owner.invite(first))
+    membership = friend.membership(first)
+    before = records(db)
+    for function, arguments in (
+        ("transfer_group", (first, membership)),
+        ("delete_group", (second,)),
+    ):
+        with open_transaction(db, owner, function, *arguments) as connection:
+            connection.rollback()
+        assert records(db) == before
+        assert auth.admin_delete(owner.id, soft).status_code == 500
+    assert owner.transfer(first, membership) == owner.transfer(first, membership) == 204
+    assert owner.delete(second) == 204
+
+    # Fails at the very end, after the account's other records have been deleted.
+    before = records(db)
+    db.execute(
+        "create function public.forced_failure() returns trigger language plpgsql as"
+        " $$ begin raise exception 'forced test failure'; end; $$;"
+        "create constraint trigger zz_fail after update or delete on auth.users"
+        " deferrable initially deferred"
+        " for each row execute function public.forced_failure();"
+    )
+    try:
+        assert auth.admin_delete(owner.id, soft).status_code == 500
+    finally:
+        db.execute("drop function public.forced_failure() cascade")
+    assert records(db) == before
+    assert auth.admin_delete(owner.id, soft).status_code == 200
+    assert friend.groups() == {first: True}
 
 
 # Races, with the order controlled
@@ -437,11 +612,21 @@ def open_transaction(db, person_, function, *arguments):
         connection.commit()
 
 
-def finish_while_waiting(db, person_, function, arguments, request):
+@contextmanager
+def open_deletion(db, person_, soft):
+    """Delete this person's account and keep the transaction open until the block ends."""
+    with db.new_connection() as connection:
+        statement = "update auth.users set deleted_at = now()" if soft else "delete from auth.users"
+        connection.execute(f"{statement} where id = %s", (person_.id,))
+        yield connection
+        connection.commit()
+
+
+def finish_behind(db, transaction, request):
     """Start the request while the transaction is open, and commit once the request waits."""
     waiting = "select count(*) from pg_locks where not granted"
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with open_transaction(db, person_, function, *arguments):
+        with transaction:
             pending = pool.submit(request)
             deadline = time.monotonic() + 5
             while not db.value(waiting):
@@ -449,6 +634,10 @@ def finish_while_waiting(db, person_, function, arguments, request):
                 assert time.monotonic() < deadline
                 time.sleep(0.01)
         return pending.result(timeout=10)
+
+
+def finish_while_waiting(db, person_, function, arguments, request):
+    return finish_behind(db, open_transaction(db, person_, function, *arguments), request)
 
 
 def test_a_join_that_overlaps_a_removal_revocation_or_deletion_fails(owner, friend, person, db):
@@ -512,6 +701,87 @@ def test_a_transfer_that_overlaps_a_departure_keeps_one_owner(owner, friend, db)
     leave = ("leave_group", (group,))
     assert finish_while_waiting(db, owner, *leave, lambda: friend.transfer(group, mine)) == 404
     assert friend.groups() == {group: True}
+
+
+@DELETIONS
+def test_a_deletion_waits_for_the_person_to_become_an_owner(owner, friend, auth, db, soft):
+    group = owner.create()
+    friend.join(owner.invite(group))
+    delete = lambda person_: auth.admin_delete(person_.id, soft).status_code  # noqa: E731
+    transfer = ("transfer_group", (group, friend.membership(group)))
+    assert finish_while_waiting(db, owner, *transfer, lambda: delete(friend)) == 500
+    assert friend.groups() == {group: True}
+    creation = ("create_group", ("New",))
+    assert finish_while_waiting(db, owner, *creation, lambda: delete(owner)) == 500
+    assert sorted(owner.groups().values()) == [False, True]
+
+
+@DELETIONS
+def test_nobody_becomes_an_owner_while_their_account_is_deleted(owner, friend, db, soft):
+    group = owner.create()
+    friend.join(owner.invite(group))
+    transfer = partial(owner.transfer, group, friend.membership(group))
+    assert finish_behind(db, open_deletion(db, friend, soft), transfer) == 404
+    assert owner.groups() == {group: True}
+    owner.delete(group)
+    create = partial(owner.direct, "create_group", p_name="Late")
+    refused = finish_behind(db, open_deletion(db, owner, soft), create)
+    assert (refused.status_code, refused.json()["code"]) == (403, "42501")
+    assert db.value("select count(*) from public.groups") == 0
+
+
+def test_an_owners_deletion_waits_for_a_group_to_be_resolved(owner, friend, auth, db):
+    group = owner.create()
+    friend.join(owner.invite(group))
+    transfer = ("transfer_group", (group, friend.membership(group)))
+    delete = lambda person_: auth.admin_delete(person_.id).status_code  # noqa: E731
+    assert finish_while_waiting(db, owner, *transfer, lambda: delete(owner)) == 200
+    assert friend.groups() == {group: True}
+    deletion = ("delete_group", (group,))
+    assert finish_while_waiting(db, friend, *deletion, lambda: delete(friend)) == 200
+    assert db.value("select count(*) from public.groups") == 0
+
+
+def test_removing_a_member_whose_account_is_being_deleted(owner, friend, person, auth, db):
+    group = owner.create()
+    invitation = owner.invite(group)
+    friend.join(invitation)
+    remove = partial(owner.remove, group, friend.membership(group))
+    assert finish_behind(db, open_deletion(db, friend, False), remove) == 204
+    other = person("other")
+    other.join(invitation)
+    removal = ("remove_group_member", (group, other.membership(group)))
+    delete = lambda: auth.admin_delete(other.id).status_code  # noqa: E731
+    assert finish_while_waiting(db, owner, *removal, delete) == 200
+    assert len(owner.members(group)) == 1
+
+
+@DELETIONS
+def test_transfers_and_deletions_at_the_same_moment_never_lose_a_group(
+    owner, person, auth, db, soft
+):
+    group = owner.create()
+    invitation = owner.invite(group)
+    for n in range(4):
+        member = person(f"member{n}")
+        member.join(invitation)
+        membership = member.membership(group)
+        run_together(
+            [
+                partial(owner.transfer, group, membership),
+                partial(auth.admin_delete, member.id, soft),
+                partial(auth.admin_delete, owner.id, soft),
+            ]
+        )
+        [(owner_id, gone)] = db.execute(
+            "select u.id::text, u.deleted_at is not null from public.groups g"
+            " join auth.users u on u.id = g.owner_id where g.id = %s",
+            (group,),
+        ).fetchall()
+        assert not gone
+        if owner_id != owner.id:
+            assert owner_id == member.id
+            owner = member
 
 
 # Limits on guessing

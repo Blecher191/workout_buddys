@@ -11,7 +11,7 @@ How private groups work and what protects them. Implements issue #14. It has bee
 | Leaving | Any member except the owner, who must transfer or delete the group first. |
 | Transfer | To an existing member. The old owner stays as a member. |
 | Deleting a group | Deletes its memberships and invitations. Workouts are not affected. |
-| Deleting an account | Ends its memberships and deletes the groups it owns. |
+| Deleting an account | Refused while it owns a group. Otherwise ends its memberships. See [below](#deleting-an-owners-account). |
 | What members see | Each other's display name, join time and who is the owner. No account ids, email addresses or other profile details. |
 
 A group you are not in looks the same as one that does not exist.
@@ -27,7 +27,21 @@ A group you are not in looks the same as one that does not exist.
 
 **After a removal,** that person needs an invitation issued later. Earlier ones stop working for them, by code and by link, and are not charged a use. Other people and other groups are not affected. The rule applies to the account, so it does not recognize someone who returns with a new account.
 
-**After leaving voluntarily,** a person can use the same invitation again while it is valid, without spending another use. They get a new membership. *This rule awaits the product owner's confirmation.*
+**After leaving voluntarily,** a person can use the same invitation again while it is valid, without spending another use. They get a new membership, and nothing tied to the earlier one returns. An expired or revoked invitation does not work for them either.
+
+**Acting on an old membership does nothing.** If someone leaves and returns, removing or choosing their earlier membership has no effect on the current one.
+
+## Deleting an owner's account
+
+An account cannot be deleted while it owns a group, even if nobody else is in it. The owner first decides about **each** group:
+
+1. List them with `GET /groups` and look for `is_owner`.
+2. Either choose another member from `GET /groups/{group_id}/members` and transfer the group to them, or delete the group.
+3. When no owned group is left, the account can be deleted.
+
+Nothing picks a new owner or deletes a group automatically. A refused deletion changes nothing, and can be repeated once the groups are resolved.
+
+The database enforces this for every way of deleting an account, including Supabase's dashboard and admin API, and for accounts that Auth only marks as deleted. Auth reports the refusal as a general error (status 500), so whoever runs the deletion should check for owned groups first. There is no route for people to delete their own account yet.
 
 ## API
 
@@ -48,6 +62,8 @@ All routes need an access token from a verified account.
 ## How it is enforced
 
 Clients cannot read or write the group tables. Each operation is a database function that checks the caller, locks the group and makes the whole change in one transaction. The backend calls these functions with the user's own token, so calling them directly gives no extra access.
+
+**Owners are protected** by a foreign key that refuses to delete their account, and by a trigger on `auth.users` for accounts that are only marked as deleted. Creating and transferring a group lock the new owner's account, so neither can overlap its deletion.
 
 **Guessing is limited** to 10 attempts per account in 15 minutes, successful ones included. The database counts them, so direct calls are counted too.
 

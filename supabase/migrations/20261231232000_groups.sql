@@ -10,7 +10,8 @@ create table public.groups (
     name text not null check (
         char_length(name) between 1 and 100 and name !~ '^\s|\s$|[[:cntrl:]]'
     ),
-    owner_id uuid not null,
+    -- Refuses to delete an account that owns a group, whoever asks. First resolve each group.
+    owner_id uuid not null references auth.users (id) on delete restrict,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now()
 );
@@ -26,10 +27,10 @@ create table public.group_memberships (
 create index group_memberships_user_idx on public.group_memberships (user_id);
 
 -- The owner is always a member. Deferred, because a new group is created before its first
--- membership. Deleting the owner's account deletes the group.
+-- membership, and so that deleting a group can delete its owner's membership too.
 alter table public.groups
     add foreign key (id, owner_id) references public.group_memberships (group_id, user_id)
-        on delete cascade deferrable initially deferred;
+        deferrable initially deferred;
 create index groups_owner_idx on public.groups (owner_id);
 
 create trigger touch_updated_at before update on public.groups
@@ -105,6 +106,40 @@ begin
 end;
 $$;
 
+-- Locks an account until the end of the transaction, and says whether it still exists. This makes
+-- the change wait for a deletion that is in progress, and a deletion wait for the change. Accounts
+-- are locked after groups, except by someone acting on their own account.
+create function private.lock_account(p_user_id uuid)
+returns boolean
+language plpgsql
+set search_path = ''
+as $$
+begin
+    perform 1 from auth.users u where u.id = p_user_id and u.deleted_at is null for share;
+    return found;
+end;
+$$;
+
+-- Auth can also mark an account as deleted and keep its row, which no foreign key notices.
+create function private.keep_group_owners()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if exists (select 1 from public.groups g where g.owner_id = new.id) then
+        raise exception 'account owns a group' using errcode = 'restrict_violation';
+    end if;
+    return new;
+end;
+$$;
+
+create trigger workout_buddys_keep_group_owners
+    before update on auth.users
+    for each row when (old.deleted_at is null and new.deleted_at is not null)
+    execute function private.keep_group_owners();
+
 -- Locks a group for the rest of the transaction and checks the caller's role in it. The Data API
 -- turns error PT404 into status 404, and so on. A group that the caller is not in looks the same as
 -- one that does not exist.
@@ -145,6 +180,9 @@ declare
     v_user_id uuid := private.require_verified_user();
     v_group public.groups;
 begin
+    if not private.lock_account(v_user_id) then
+        raise exception 'not a verified user' using errcode = 'insufficient_privilege';
+    end if;
     insert into public.groups (id, name, owner_id)
     values (p_group_id, p_name, v_user_id)
     on conflict (id) do nothing;
@@ -261,6 +299,9 @@ declare
     v_owner_id uuid := private.lock_group(p_group_id, true);
     v_removed_id uuid;
 begin
+    -- Lock the account before its membership, in the order that deleting an account does.
+    perform private.lock_account(m.user_id) from public.group_memberships m
+    where m.id = p_membership_id and m.group_id = p_group_id;
     delete from public.group_memberships m
     where m.id = p_membership_id and m.group_id = p_group_id and m.user_id <> v_owner_id
     returning m.user_id into v_removed_id;
@@ -301,7 +342,8 @@ begin
         end if;
         raise exception 'Only the group owner can do this.' using errcode = 'PT403';
     end if;
-    if v_new_owner_id is null then
+    -- The member's account may have been deleted a moment ago, or marked as deleted.
+    if v_new_owner_id is null or not private.lock_account(v_new_owner_id) then
         raise exception 'No such member.' using errcode = 'PT404';
     end if;
     update public.groups g set owner_id = v_new_owner_id where g.id = p_group_id;
