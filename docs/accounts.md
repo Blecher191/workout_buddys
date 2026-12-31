@@ -18,7 +18,7 @@ The invitation secret is never sent to Supabase, stored or logged. Tickets are r
 | Limit | 100 accounts, including unverified ones and the owner's. Raising it needs a migration. |
 | Outstanding invitations | Do not reserve a place. |
 | Reissuing | Revokes the earlier open invitation for that address. |
-| Deleting an account | Frees its place and deletes its profile. The invitation stays used, so returning needs a new one. |
+| Deleting an account | Frees its place and deletes its profile, plans, workouts and own exercises. The invitation stays used, so returning needs a new one. |
 | Unverified, banned or deleted accounts | No access through the backend or the Data API, even with a token issued earlier. |
 
 The trigger runs for every way of creating an account, so calling Supabase Auth directly does not avoid it.

@@ -188,6 +188,9 @@ class AuthClient:
             "POST", "/admin/users", admin=True, body={**body, "user_metadata": metadata or {}}
         )
 
+    def admin_delete(self, user_id):
+        return self._auth("DELETE", f"/admin/users/{user_id}", admin=True)
+
     def admin_invite(self, email, metadata=None):
         return self._auth(
             "POST", "/invite", admin=True, body={"email": email, "data": metadata or {}}

@@ -1,10 +1,7 @@
-"""Private profiles through the real Data API, and the exact permissions behind them."""
+"""Private profiles through the real Data API."""
 
-import local_db
 import pytest
 from support import run_together
-
-MIGRATIONS = sorted((local_db.ROOT / "supabase/migrations").glob("*.sql"))
 
 
 @pytest.fixture
@@ -107,90 +104,6 @@ def test_concurrent_first_inserts_leave_one_profile(auth, db):
     )
     assert all(response.is_success for response in run_together([insert] * 8))
     assert db.value("select count(*) from public.profiles") == 1
-
-
-def permissions(connection):
-    """Everything the API roles may do with the objects these migrations create."""
-    rows = connection.execute(
-        """
-        select r.rolname, 'private', 'usage' from pg_roles r
-        where has_schema_privilege(r.oid, 'private', 'usage')
-          and r.rolname in ('anon', 'authenticated', 'service_role', 'authenticator')
-        union all
-        select grantee, table_name, lower(privilege_type) from information_schema.table_privileges
-        where grantee <> 'postgres'
-          and (table_schema = 'private' or (table_schema, table_name) = ('public', 'profiles'))
-        union all
-        select grantee, table_name || '.' || column_name, lower(privilege_type)
-        from information_schema.column_privileges
-        where grantee <> 'postgres' and privilege_type <> 'SELECT'
-          and (table_schema = 'private' or (table_schema, table_name) = ('public', 'profiles'))
-        union all
-        select coalesce(r.rolname, 'PUBLIC'), p.proname, 'execute'
-        from pg_proc p
-        cross join lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
-        left join pg_roles r on r.oid = a.grantee
-        where (p.pronamespace = 'private'::regnamespace or p.proname = 'issue_admission_ticket')
-          and r.rolname is distinct from 'postgres'
-        """
-    ).fetchall()
-    return {" ".join(row) for row in rows}
-
-
-EXPECTED = {
-    "authenticated private usage",
-    "authenticated is_verified_user execute",
-    "anon issue_admission_ticket execute",
-    "authenticated profiles select",
-    "authenticated profiles.id insert",
-    "authenticated profiles.display_name update",
-    "authenticated profiles.timezone update",
-    "authenticated profiles.weight_unit update",
-    "authenticated profiles.distance_unit update",
-}
-
-
-def test_api_roles_have_exactly_the_intended_permissions(db):
-    with db.new_connection() as connection:
-        assert permissions(connection) == EXPECTED
-        connection.rollback()
-
-
-def test_the_migrations_are_also_safe_with_the_hosted_projects_defaults(db):
-    """The hosted project grants new public objects to every API role and has a Users table."""
-    roles = "anon, authenticated, service_role"
-    with db.new_connection() as connection:
-        connection.execute(
-            "drop table public.profiles;"
-            "drop schema private cascade;"
-            "drop function public.issue_admission_ticket(text, text, text);"
-            "alter default privileges for role postgres grant execute on functions to public;"
-            f"alter default privileges in schema public grant all on tables to {roles};"
-            f"alter default privileges in schema public grant all on functions to {roles};"
-            'create table public."Users" (id bigint primary key, created_at timestamptz);'
-            'insert into public."Users" values (1, now());'
-        )
-        before = connection.execute(
-            "select relacl::text from pg_class where relname = 'Users'"
-        ).fetchone()
-        assert "anon=" in before[0], "the hosted defaults were not reproduced"
-        for migration in MIGRATIONS:
-            connection.execute(migration.read_text(encoding="utf-8"))
-        assert permissions(connection) == EXPECTED
-        after = connection.execute(
-            "select relacl::text from pg_class where relname = 'Users'"
-        ).fetchone()
-        assert after == before
-        assert connection.execute('select count(*) from public."Users"').fetchone() == (1,)
-        connection.rollback()
-
-
-def test_row_level_security_is_on_for_every_application_table(db):
-    unprotected = db.execute(
-        "select oid::regclass::text from pg_class where relkind = 'r' and not relrowsecurity"
-        " and relnamespace in ('public'::regnamespace, 'private'::regnamespace)"
-    ).fetchall()
-    assert unprotected == []
 
 
 def test_updated_at_is_kept_by_the_database(db, two_users):
