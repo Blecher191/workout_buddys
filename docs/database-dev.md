@@ -70,6 +70,7 @@ Use this script rather than calling `supabase` directly. The CLI on its own does
 | `test_admission.py` | Who can get an account: invitations, tickets, the 100-account limit, concurrency and rollback |
 | `test_profiles.py` | Private profiles through the Data API |
 | `test_workouts.py` | Private plans and workouts as two signed-in people: isolation, constraints, preserved history and deletion |
+| `test_groups.py` | Groups, members and invitations: rules, races with a controlled order, limits on guessing, and direct calls |
 | `test_permissions.py` | The exact permissions of the API roles, and migrating a database that already has data |
 | `test_registration.py` | The FastAPI routes with real Auth: the whole flow, privacy, timing, and a search for leaked secrets |
 

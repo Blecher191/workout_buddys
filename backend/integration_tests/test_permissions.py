@@ -1,9 +1,9 @@
 """The exact permissions of the API roles, and what the migrations do to an existing database."""
 
 import local_db
+import pytest
 
 MIGRATIONS = sorted((local_db.ROOT / "supabase/migrations").glob("*.sql"))
-WORKOUTS = next(path for path in MIGRATIONS if path.name.endswith("_workouts.sql"))
 
 
 def permissions(connection):
@@ -60,11 +60,19 @@ TABLES = {
     "workout_entry_muscles": ("", "", False),
     "strength_sets": ("entry_id set_number reps weight_kg", "set_number reps weight_kg", True),
 }
+# Tables that clients cannot reach, and the functions that they call instead.
+CLOSED_TABLES = ["groups", "group_memberships"]
+GROUP_FUNCTIONS = [
+    *("create_group", "list_groups", "list_group_members", "delete_group", "leave_group"),
+    *("remove_group_member", "transfer_group", "create_group_invitation"),
+    *("list_group_invitations", "revoke_group_invitation", "join_group", "join_group_result"),
+]
 EXPECTED = {
     "authenticated private usage",
     "authenticated is_verified_user execute",
     "anon issue_admission_ticket execute",
 }
+EXPECTED.update(f"authenticated {function} execute" for function in GROUP_FUNCTIONS)
 for table, (inserted, updated, deletes) in TABLES.items():
     EXPECTED.add(f"authenticated {table} select")
     EXPECTED.update(f"authenticated {table}.{column} insert" for column in inserted.split())
@@ -75,10 +83,12 @@ for table, (inserted, updated, deletes) in TABLES.items():
 
 def remove_application(connection):
     """Undo every migration, inside a transaction that the test rolls back."""
-    tables = ", ".join(f"public.{table}" for table in TABLES)
+    tables = ", ".join(f"public.{table}" for table in [*TABLES, *CLOSED_TABLES])
+    functions = ", ".join(
+        f"public.{function}" for function in ["issue_admission_ticket", *GROUP_FUNCTIONS]
+    )
     connection.execute(
-        f"drop table {tables} cascade; drop schema private cascade;"
-        "drop function public.issue_admission_ticket(text, text, text);"
+        f"drop table {tables} cascade; drop schema private cascade; drop function {functions};"
         "alter default privileges for role postgres grant execute on functions to public;"
     )
 
@@ -115,31 +125,74 @@ def test_the_migrations_are_also_safe_with_the_hosted_projects_defaults(db):
         connection.rollback()
 
 
-def test_the_workout_migration_keeps_existing_accounts_and_profiles(db, auth):
+def add_profile(connection, user_id):
+    connection.execute(
+        "insert into public.profiles (id, display_name, timezone, weight_unit)"
+        " values (%s, 'Ada', 'Europe/Madrid', 'lb')",
+        (user_id,),
+    )
+
+
+def add_workout(connection, user_id):
+    connection.execute(
+        "insert into public.workout_plans (user_id, name, split_type, is_active)"
+        " values (%s, 'Mine', 'freestyle', true)",
+        (user_id,),
+    )
+    connection.execute(
+        "with workout as (insert into public.workout_sessions (user_id, occurred_on, status)"
+        " values (%s, '2026-12-31', 'completed') returning id, user_id)"
+        " insert into public.workout_entries"
+        " (user_id, session_id, exercise_id, position, performance_state)"
+        " select user_id, id, '00000000-0000-4000-8000-000000000001', 1, 'performed' from workout",
+        (user_id,),
+    )
+
+
+# What each migration may find in the database, and what a user can do right after it.
+FORWARD = {
+    "workouts": (
+        [add_profile],
+        "insert into public.workout_plans (name, split_type) values ('New', 'freestyle')",
+    ),
+    "groups": ([add_profile, add_workout], "select public.create_group('Lifters')"),
+}
+
+
+@pytest.mark.parametrize("name", FORWARD)
+def test_a_new_migration_keeps_existing_records(db, auth, name):
     """Forward migration: apply it to a database that already has the earlier schema and data."""
+    [migration] = [path for path in MIGRATIONS if path.name.endswith(f"_{name}.sql")]
+    prepare, use = FORWARD[name]
     user = auth.verified_user()
     with db.new_connection() as connection:
         remove_application(connection)
-        apply(connection, *MIGRATIONS[: MIGRATIONS.index(WORKOUTS)])
-        connection.execute(
-            "insert into public.profiles (id, display_name, timezone, weight_unit)"
-            " values (%s, 'Ada', 'Europe/Madrid', 'lb')",
-            (user.user_id,),
-        )
-        records = "select u.id, u.email, p.* from auth.users u join public.profiles p using (id)"
-        before = connection.execute(records).fetchall()
-        assert len(before) == 1
-        apply(connection, WORKOUTS)
-        assert connection.execute(records).fetchall() == before
-        # The existing account can use the new tables at once.
+        apply(connection, *MIGRATIONS[: MIGRATIONS.index(migration)])
+        for add in prepare:
+            add(connection, user.user_id)
+        tables = [
+            row[0]
+            for row in connection.execute(
+                "select oid::regclass::text from pg_class where relkind = 'r'"
+                " and relnamespace in ('public'::regnamespace, 'private'::regnamespace)"
+            )
+        ]
+
+        def records():
+            return {
+                table: sorted(map(repr, connection.execute(f"select * from {table}").fetchall()))
+                for table in [*tables, "auth.users"]
+            }
+
+        before = records()
+        assert before["profiles"]
+        apply(connection, migration)
+        assert records() == before
+        # The existing account can use the new objects at once.
         claim = "select set_config('request.jwt.claim.sub', %s, true)"
         connection.execute(claim, (user.user_id,))
         connection.execute("set local role authenticated")
-        connection.execute(
-            "insert into public.workout_plans (name, split_type) values ('Mine', 'freestyle')"
-        )
-        owner = connection.execute("select user_id::text from public.workout_plans").fetchone()
-        assert owner == (user.user_id,)
+        connection.execute(use)
         connection.rollback()
 
 

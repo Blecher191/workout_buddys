@@ -8,7 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from app import auth, profiles
+from app import auth, groups, profiles
 from app.config import get_settings
 from app.supabase import Supabase, SupabaseUnavailable
 
@@ -49,6 +49,7 @@ def create_app(transport: httpx2.AsyncBaseTransport | None = None) -> FastAPI:
     )
     app.include_router(auth.router)
     app.include_router(profiles.router)
+    app.include_router(groups.router)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request: Request, error: RequestValidationError) -> JSONResponse:
