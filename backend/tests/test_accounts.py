@@ -248,6 +248,22 @@ def test_missing_signing_keys_are_an_outage_not_a_bad_token(client, supabase, jw
     assert profile(client, supabase.token()).status_code == 503
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx2.Response(200, text="not json"),
+        answer(200, []),
+        answer(200, {}),
+        answer(200, {"keys": ["key"]}),
+        answer(200, {"keys": [{"kid": "key-1", "alg": "ES256", "kty": "EC", "crv": "P-256"}]}),
+    ],
+)
+def test_malformed_signing_keys_are_an_outage_not_a_bad_token(client, supabase, response):
+    supabase.jwks = None
+    supabase.answers = {"/auth/v1/.well-known/jwks.json": response}
+    assert profile(client, supabase.token()).status_code == 503
+
+
 # Configuration
 
 

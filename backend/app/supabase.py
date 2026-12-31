@@ -115,10 +115,15 @@ class Supabase:
         response = await self.request("GET", "/auth/v1/.well-known/jwks.json")
         if response.status_code != 200:
             raise SupabaseUnavailable("signing keys")
-        keys = {}
-        for entry in response.json().get("keys", []):
-            if entry.get("alg") in _ALGORITHMS and entry.get("kid"):
-                keys[entry["kid"]] = jwt.PyJWK(entry)
+        try:
+            keys = {
+                entry["kid"]: jwt.PyJWK(entry)
+                for entry in response.json()["keys"]
+                if entry.get("alg") in _ALGORITHMS and entry.get("kid")
+            }
+        except (jwt.PyJWTError, ValueError, LookupError, TypeError, AttributeError):
+            # Otherwise a broken answer from Supabase would look like a bad token from the user.
+            raise SupabaseUnavailable("malformed signing keys") from None
         if not keys:
             # The project still signs with a shared secret, which this service does not accept.
             LOG.error("no asymmetric signing keys are published")
