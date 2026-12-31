@@ -117,6 +117,12 @@ def test_rejects_a_container_without_labels_or_ports(fake_tools, missing):
         ("config.jsonc", '{"project_id": "x", "remotes": {"production": {}}}'),
         ("config.jsonc", '{"site_url": "http://127.0.0.1:3000", /* hosted */ "remotes" : {}}'),
         ("config.json", '{"remotes": {}}'),
+        # The same key, spelled with a JSON escape.
+        ("config.json", r'{"project_id": "x", "remot\u0065s": {"production": {}}}'),
+        ("config.jsonc", r'{"project_id": "x", "remot\u0065s": {"production": {}}}'),
+        # Not readable, so not provably local.
+        ("config.jsonc", '{"project_id": "x"'),
+        ("config.json", "[]"),
         ("config.toml", 'project_id = "x"'),
     ],
 )
@@ -135,6 +141,16 @@ def test_accepts_the_committed_configuration(fake_tools):
     root = fake_tools()
     (root / "supabase").mkdir()
     (root / "supabase" / "config.jsonc").write_text(text, encoding="utf-8")
+    assert local_db.verify_target().api_url == LOCAL_STATUS["API_URL"]
+
+
+def test_accepts_comments_trailing_commas_and_lookalike_text(fake_tools):
+    root = fake_tools()
+    (root / "supabase").mkdir()
+    (root / "supabase" / "config.jsonc").write_text(
+        '{"url": "http://127.0.0.1", // "remotes": {}\n'
+        '"note": "\\"remotes\\": , } /* text */", "list": [1, 2, /* end */ ], }'
+    )
     assert local_db.verify_target().api_url == LOCAL_STATUS["API_URL"]
 
 

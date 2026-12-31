@@ -26,8 +26,9 @@ MAIL_CONTAINER = f"supabase_inbucket_{PROJECT_ID}"
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 # What the CLI leaves in supabase/.temp when a checkout is linked to a hosted project.
 LINK_FILES = ("project-ref", "linked-project.json", "pooler-url")
-# A string (kept) or a comment (dropped) in the CLI's JSON configuration.
+# In JSONC: a string, which is kept, or a comment or trailing comma, which is dropped.
 JSON_STRING_OR_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
+JSON_STRING_OR_TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
 
 # Synthetic invitation secrets start with this marker, so leaked ones can be found by pattern.
 CANARY_PREFIX = "wbinv" + "_canary_"
@@ -85,6 +86,12 @@ def supabase(*args: str, capture: bool = False) -> str:
     return _run(["npx", "--no-install", "supabase", *args], capture=capture)
 
 
+def parse_jsonc(text: str):
+    for pattern in (JSON_STRING_OR_COMMENT, JSON_STRING_OR_TRAILING_COMMA):
+        text = pattern.sub(lambda match: match[1] or " ", text)
+    return json.loads(text)
+
+
 def refuse_linked_project() -> None:
     if any((ROOT / "supabase" / ".temp" / name).exists() for name in LINK_FILES):
         raise UnsafeTargetError(
@@ -93,9 +100,14 @@ def refuse_linked_project() -> None:
     for name in ("config.jsonc", "config.json"):
         path = ROOT / "supabase" / name
         if path.exists():
-            text = path.read_text(encoding="utf-8")
-            active = JSON_STRING_OR_COMMENT.sub(lambda match: match[1] or " ", text)
-            if re.search(r'"remotes"\s*:', active):
+            # Parsed, not searched, so that an escaped spelling of a key cannot hide it.
+            try:
+                config = parse_jsonc(path.read_text(encoding="utf-8-sig"))
+            except ValueError as error:
+                raise UnsafeTargetError(f"supabase/{name} could not be read as JSON.") from error
+            if not isinstance(config, dict):
+                raise UnsafeTargetError(f"supabase/{name} is not a configuration object.")
+            if "remotes" in config:
                 raise UnsafeTargetError(f"supabase/{name} configures a hosted project (remotes).")
     if (ROOT / "supabase" / "config.toml").exists():
         raise UnsafeTargetError("Unexpected supabase/config.toml. This project uses config.jsonc.")
