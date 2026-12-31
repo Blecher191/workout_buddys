@@ -67,19 +67,21 @@ Use this script rather than calling `supabase` directly. The CLI on its own does
 | --- | --- |
 | `test_target_guard.py` | The rejections above |
 | `test_auth_rls_harness.py` | Real sign-up, email confirmation and sign-in; cross-user access denied through the Data API |
-| `test_admission_feasibility.py` | The ticket-based admission experiment for issue #11 |
+| `test_admission.py` | Who can get an account: invitations, tickets, the 100-account limit, concurrency and rollback |
+| `test_profiles.py` | Private profiles through the Data API, and the exact permissions of the API roles |
+| `test_registration.py` | The FastAPI routes with real Auth: the whole flow, privacy, timing, and a search for leaked secrets |
 
 They are separate from `backend/tests`, so the required `checks` job does not need Docker.
 
-**Test identities.** `auth.verified_user()` creates a real account through sign-up, the captured email and sign-in. Every identity is random and uses `@example.test`. Accounts are deleted after each test.
+**Test identities.** `auth.verified_user()` creates a real account through an invitation, sign-up, the captured email and sign-in. Every identity is random and uses `@example.test`. Accounts and invitations are deleted after each test. Signing up without an invitation ticket fails, in tests too.
 
 **Rules for new tests.** Prove access rules as signed-in users through the API. `db` is a privileged connection: use it to prepare data and check results, never as evidence that a policy works.
 
-**The admission prototype is not a design to copy into a migration.** `fixtures/admission_prototype.sql` exists to answer a feasibility question and is removed after every test. Builder owns the production version.
+The admission prototype from issue #11 has been replaced by the migrations. Its tests now run against them. See [accounts.md](accounts.md).
 
 ## Migrations and the hosted project
 
-Application migrations go in `supabase/migrations/` and belong to Builder. The hosted project is connected to this repository through Supabase's GitHub integration, which can apply new migrations when they reach `main`. Until the product owner confirms that automatic deployment is off, treat merging a migration as a hosted change that needs their approval.
+Application migrations go in `supabase/migrations/` and belong to Builder. The hosted project is connected to this repository through Supabase's GitHub integration. The Senior SWE reported turning off its "Deploy to production" setting on 2026-12-30; leave it off, because it would apply new migrations when they reach `main`. The product owner must approve each hosted database change before it is applied. Approving or merging a pull request is not that approval.
 
 ## Troubleshooting
 

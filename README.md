@@ -4,7 +4,9 @@ A personal workout tracker for up to 100 registered users, with flexible workout
 
 ## Current status
 
-The backend foundation exists in [backend/](backend/README.md): a FastAPI service with a health endpoint, pinned dependencies, tests, and CI. There is no database schema, authentication, workout functionality, frontend, or deployment yet.
+The backend foundation exists in [backend/](backend/README.md): a FastAPI service with invitation-only registration, sign-in and private profiles, plus tests and CI. The database schema covers accounts and profiles only, and has been applied only to local and CI databases. There is no workout functionality, frontend, or deployment yet.
+
+No real person may be enrolled until issue #22 is resolved. See [docs/accounts.md](docs/accounts.md).
 
 A disposable local Supabase stack with Auth and access-policy tests is described in [docs/database-dev.md](docs/database-dev.md). It is for development and CI only.
 
