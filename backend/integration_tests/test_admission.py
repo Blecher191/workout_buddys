@@ -366,7 +366,7 @@ def test_admission_does_not_depend_on_trigger_order(auth, admission):
         ("users", "workout_buddys_admit_account"): "INSERT",
         ("users", "workout_buddys_strip_ticket"): "UPDATE",
         # Not about admission: see docs/groups.md.
-        ("users", "workout_buddys_keep_group_owners"): "UPDATE",
+        ("users", "workout_buddys_end_memberships"): "UPDATE",
         ("identities", "workout_buddys_strip_ticket"): "INSERT OR UPDATE",
     }
     # A trigger that sorts before admission cannot let an account in without a ticket.

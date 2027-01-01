@@ -521,22 +521,67 @@ def test_an_account_can_be_deleted_once_every_group_is_resolved(owner, friend, a
     assert db.value(
         "select redeemed_at is not null from private.app_invitations where email = %s", email
     )
+    assert [member["is_me"] for member in friend.members(kept)] == [True]
     if not soft:
-        assert len(friend.members(kept)) == 1
         for table, column in (("profiles", "id"), ("workout_sessions", "user_id")):
             count = f"select count(*) from public.{table} where {column} = %s"
             assert db.value(count, (owner.id,)) == 0, table
 
 
-def test_deleting_a_members_account_ends_only_their_membership(owner, friend, auth):
+@DELETIONS
+def test_deleting_a_members_account_ends_only_their_membership(owner, friend, auth, soft):
     group = owner.create()
     invitation = owner.invite(group, max_uses=1)
     friend.join(invitation)
-    assert auth.admin_delete(friend.id).status_code == 200
+    assert auth.admin_delete(friend.id, soft).status_code == 200
     assert owner.groups() == {group: True}
     assert len(owner.members(group)) == 1
     # A deleted account does not give its use back.
     assert owner.uses(group, invitation) == 1
+
+
+def test_an_account_marked_as_deleted_disappears_from_its_groups(owner, friend, auth, db):
+    """Their token is still valid, and Auth keeps their row and our records of them."""
+    for person_, name in ((owner, "Ada"), (friend, "Bob")):
+        add_records(auth, person_)
+        path = f"profiles?id=eq.{person_.id}"
+        auth.rest("PATCH", path, session=person_.session, body={"display_name": name})
+    group, unused = owner.create(), friend.create("Theirs")
+    invitation = owner.invite(group)
+    friend.join(invitation)
+    later = friend.invite(unused)
+    old = {person_.id: person_.membership(group) for person_ in (owner, friend)}
+    assert owner.transfer(group, old[friend.id]) == 204
+    assert auth.admin_delete(owner.id, soft=True).status_code == 200
+
+    for answer in (
+        friend.request("GET", f"/{group}/members"),
+        friend.direct("list_group_members", p_group_id=group),
+    ):
+        assert [member["display_name"] for member in answer.json()] == ["Bob"]
+        assert "Ada" not in answer.text and old[owner.id] not in answer.text
+    assert friend.transfer(group, old[owner.id]) == 404
+    assert friend.remove(group, old[owner.id]) == 204
+
+    before = records(db)
+    arguments = {
+        "p_group_id": group,
+        "p_membership_id": old[friend.id],
+        "p_invitation_id": invitation["id"],
+    }
+    for function, defaults in FUNCTIONS.items():
+        body = {name: arguments.get(name, value) for name, value in defaults.items()}
+        refused = owner.direct(function, **body)
+        assert (refused.status_code, refused.json()["code"]) == (403, "42501"), function
+    for by in ("code", "link_secret"):
+        assert owner.join(invitation, by) == owner.join(later, by) == 403
+    assert owner.request("GET", "").status_code == 403
+    assert records(db) == before
+    # Only the membership ended. The private records stay, and nobody can read them.
+    for table, column in (("profiles", "id"), ("workout_sessions", "user_id")):
+        count = f"select count(*) from public.{table} where {column} = %s"
+        assert db.value(count, (owner.id,)) == 1, table
+        assert auth.rest("GET", table, session=owner.session).json() == []
 
 
 def test_a_group_goes_only_to_a_current_member(owner, friend, person, auth):
@@ -728,6 +773,69 @@ def test_nobody_becomes_an_owner_while_their_account_is_deleted(owner, friend, d
     refused = finish_behind(db, open_deletion(db, owner, soft), create)
     assert (refused.status_code, refused.json()["code"]) == (403, "42501")
     assert db.value("select count(*) from public.groups") == 0
+
+
+@DELETIONS
+def test_joining_cannot_overlap_the_deletion_of_the_account(owner, friend, person, auth, db, soft):
+    group = owner.create()
+    invitation = owner.invite(group)
+    join = ("join_group", (digest(invitation["link_secret"]),))
+    delete = lambda: auth.admin_delete(friend.id, soft).status_code  # noqa: E731
+    assert finish_while_waiting(db, friend, *join, delete) == 200
+    assert len(owner.members(group)) == 1
+    late = person("late")
+    request = partial(late.join, invitation)
+    assert finish_behind(db, open_deletion(db, late, soft), request) == 403
+    assert len(owner.members(group)) == 1
+
+
+STRICTER = pytest.mark.parametrize("level", ["REPEATABLE_READ", "SERIALIZABLE"])
+
+
+@STRICTER
+@DELETIONS
+@pytest.mark.parametrize("change", ["transfer", "create", "join"])
+def test_a_deletion_with_an_old_snapshot_is_refused(owner, friend, auth, db, change, soft, level):
+    """The deleting transaction starts first, so it cannot see the change that commits next."""
+    group = owner.create()
+    invitation = owner.invite(group)
+    if change == "transfer":
+        friend.join(invitation)
+    with db.new_connection() as connection:
+        connection.isolation_level = psycopg.IsolationLevel[level]
+        seen = connection.execute("select count(*) from public.group_memberships").fetchone()
+        if change == "transfer":
+            assert owner.transfer(group, friend.membership(group)) == 204
+        elif change == "create":
+            friend.create("New")
+        else:
+            assert friend.join(invitation) == 200
+        before = records(db)
+        again = connection.execute("select count(*) from public.group_memberships").fetchone()
+        assert again == seen, "the snapshot is not old"
+        statement = "update auth.users set deleted_at = now()" if soft else "delete from auth.users"
+        with pytest.raises(psycopg.Error) as error:
+            connection.execute(f"{statement} where id = %s", (friend.id,))
+        connection.rollback()
+    if soft:
+        assert error.value.sqlstate == "WB003"
+    assert records(db) == before
+    # Auth itself uses the default level, and applies the usual rule.
+    expected = 200 if change == "join" else 500
+    assert auth.admin_delete(friend.id, soft).status_code == expected
+
+
+@STRICTER
+def test_group_functions_refuse_isolation_levels_with_old_snapshots(owner, db, level):
+    with db.new_connection() as connection:
+        connection.isolation_level = psycopg.IsolationLevel[level]
+        connection.execute("select set_config('request.jwt.claim.sub', %s, true)", (owner.id,))
+        connection.execute("set local role authenticated")
+        with pytest.raises(psycopg.Error) as error:
+            connection.execute("select public.create_group('Late')")
+        connection.rollback()
+    assert error.value.sqlstate == "WB003"
+    assert owner.groups() == {}
 
 
 def test_an_owners_deletion_waits_for_a_group_to_be_resolved(owner, friend, auth, db):

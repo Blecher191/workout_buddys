@@ -11,7 +11,7 @@ How private groups work and what protects them. Implements issue #14. It has bee
 | Leaving | Any member except the owner, who must transfer or delete the group first. |
 | Transfer | To an existing member. The old owner stays as a member. |
 | Deleting a group | Deletes its memberships and invitations. Workouts are not affected. |
-| Deleting an account | Refused while it owns a group. Otherwise ends its memberships. See [below](#deleting-an-owners-account). |
+| Deleting an account | Refused while it owns a group. Otherwise ends its memberships, also when Auth only [deactivates](accounts.md#deactivating-is-not-erasing) the account. See [below](#deleting-an-owners-account). |
 | What members see | Each other's display name, join time and who is the owner. No account ids, email addresses or other profile details. |
 
 A group you are not in looks the same as one that does not exist.
@@ -41,7 +41,7 @@ An account cannot be deleted while it owns a group, even if nobody else is in it
 
 Nothing picks a new owner or deletes a group automatically. A refused deletion changes nothing, and can be repeated once the groups are resolved.
 
-The database enforces this for every way of deleting an account, including Supabase's dashboard and admin API, and for accounts that Auth only marks as deleted. Auth reports the refusal as a general error (status 500), so whoever runs the deletion should check for owned groups first. There is no route for people to delete their own account yet.
+The database enforces this for every way of deleting an account, including Supabase's dashboard and admin API, and for accounts that Auth only deactivates. Auth reports the refusal as a general error (status 500), so whoever runs the deletion should check for owned groups first. There is no route for people to delete their own account yet.
 
 ## API
 
@@ -63,7 +63,9 @@ All routes need an access token from a verified account.
 
 Clients cannot read or write the group tables. Each operation is a database function that checks the caller, locks the group and makes the whole change in one transaction. The backend calls these functions with the user's own token, so calling them directly gives no extra access.
 
-**Owners are protected** by a foreign key that refuses to delete their account, and by a trigger on `auth.users` for accounts that are only marked as deleted. Creating and transferring a group lock the new owner's account, so neither can overlap its deletion.
+**Owners are protected** by a foreign key that refuses to delete their account, and by a trigger on `auth.users` for accounts that are only deactivated. That trigger also ends the person's memberships. Creating, joining and transferring lock the account of the person who becomes member or owner, so none of them can overlap its deletion.
+
+**Old snapshots are refused.** These rules need the default isolation level, `read committed`, which the Data API and Auth use. At a stricter level, a transaction could act on what it saw before someone else's change. The group functions and the trigger refuse to run there (error `WB003`). Full deletion is safe at every level, because the foreign key always checks current data.
 
 **Guessing is limited** to 10 attempts per account in 15 minutes, successful ones included. The database counts them, so direct calls are counted too.
 

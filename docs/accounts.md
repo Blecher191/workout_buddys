@@ -19,9 +19,25 @@ The invitation secret is never sent to Supabase, stored or logged. Tickets are r
 | Outstanding invitations | Do not reserve a place. |
 | Reissuing | Revokes the earlier open invitation for that address. |
 | Deleting an account | Frees its place and deletes its profile, plans, workouts, own exercises and group memberships. Refused while it [owns a group](groups.md#deleting-an-owners-account). The invitation stays used, so returning needs a new one. |
+| Deactivating an account | Auth's "soft delete" ends access, memberships and sign-in, but keeps the person's records. See [below](#deactivating-is-not-erasing). |
 | Unverified, banned or deleted accounts | No access through the backend or the Data API, even with a token issued earlier. |
 
 The trigger runs for every way of creating an account, so calling Supabase Auth directly does not avoid it.
+
+## Deactivating is not erasing
+
+Supabase Auth can remove an account in two ways. Both are refused while the account owns a group, and both free its place.
+
+| | Delete | Deactivate (`should_soft_delete`) |
+| --- | --- | --- |
+| Sign-in and access | End at once, also for tokens issued earlier | The same |
+| Group memberships | Deleted | Deleted. Other members no longer see the person. |
+| Profile, plans, workouts, own exercises | Deleted | **Kept**, but nobody can reach them through the app or the Data API |
+| Record of joined and removed groups | Deleted. Uses of an invitation stay counted. | **Kept**, so that the same rules apply if the account is ever restored |
+| Auth's own record | Deleted | **Kept**, with the email address replaced by a hash and the password cleared |
+| App invitation, including the email address | **Kept** | **Kept** |
+
+Deactivating is therefore not enough for someone who asks for their data to be erased. Even a full delete leaves the address in the app invitation. There is no erasure procedure yet; one needs to be decided before real people join.
 
 ## Issue and revoke invitations (local)
 

@@ -93,12 +93,27 @@ revoke all on
 
 -- Helpers
 
+-- Locks protect these rules only if the statement after a lock sees what was committed before it.
+-- Only this isolation level takes a new snapshot for each statement. The Data API and Auth use it.
+create function private.require_read_committed()
+returns void
+language plpgsql
+set search_path = ''
+as $$
+begin
+    if current_setting('transaction_isolation') <> 'read committed' then
+        raise exception 'unsupported isolation level' using errcode = 'WB003';
+    end if;
+end;
+$$;
+
 create function private.require_verified_user()
 returns uuid
 language plpgsql
 set search_path = ''
 as $$
 begin
+    perform private.require_read_committed();
     if not private.is_verified_user() then
         raise exception 'not a verified user' using errcode = 'insufficient_privilege';
     end if;
@@ -120,25 +135,45 @@ begin
 end;
 $$;
 
--- Auth can also mark an account as deleted and keep its row, which no foreign key notices.
-create function private.keep_group_owners()
+-- For callers who are about to become a member. Their own account is locked before any group.
+create function private.lock_caller()
+returns uuid
+language plpgsql
+set search_path = ''
+as $$
+declare
+    v_user_id uuid := private.require_verified_user();
+begin
+    if not private.lock_account(v_user_id) then
+        raise exception 'not a verified user' using errcode = 'insufficient_privilege';
+    end if;
+    return v_user_id;
+end;
+$$;
+
+-- Auth can also mark an account as deleted and keep its row, which no foreign key notices. Apply
+-- the same rules: refuse it for an owner, and end every other membership. The account is already
+-- locked here, so nobody can add it to a group or make it an owner until this has finished.
+create function private.end_memberships()
 returns trigger
 language plpgsql
 security definer
 set search_path = ''
 as $$
 begin
+    perform private.require_read_committed();
     if exists (select 1 from public.groups g where g.owner_id = new.id) then
         raise exception 'account owns a group' using errcode = 'restrict_violation';
     end if;
+    delete from public.group_memberships m where m.user_id = new.id;
     return new;
 end;
 $$;
 
-create trigger workout_buddys_keep_group_owners
+create trigger workout_buddys_end_memberships
     before update on auth.users
     for each row when (old.deleted_at is null and new.deleted_at is not null)
-    execute function private.keep_group_owners();
+    execute function private.end_memberships();
 
 -- Locks a group for the rest of the transaction and checks the caller's role in it. The Data API
 -- turns error PT404 into status 404, and so on. A group that the caller is not in looks the same as
@@ -177,12 +212,9 @@ security definer
 set search_path = ''
 as $$
 declare
-    v_user_id uuid := private.require_verified_user();
+    v_user_id uuid := private.lock_caller();
     v_group public.groups;
 begin
-    if not private.lock_account(v_user_id) then
-        raise exception 'not a verified user' using errcode = 'insufficient_privilege';
-    end if;
     insert into public.groups (id, name, owner_id)
     values (p_group_id, p_name, v_user_id)
     on conflict (id) do nothing;
@@ -509,7 +541,7 @@ as $$
 declare
     c_attempts constant integer := 10;
     c_window constant interval := '15 minutes';
-    v_user_id uuid := private.require_verified_user();
+    v_user_id uuid := private.lock_caller();
     v_now timestamptz := clock_timestamp();
     v_attempt private.group_join_attempts;
     v_result jsonb;
