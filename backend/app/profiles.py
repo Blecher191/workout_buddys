@@ -23,11 +23,15 @@ router = APIRouter(tags=["profile"])
 _PATH = "/rest/v1/profiles"
 
 
-def _display_name(value: str) -> str:
+def clean_name(value: str, limit: int) -> str:
     value = value.strip()
-    if not 1 <= len(value) <= 50 or re.search(r"[\x00-\x1f\x7f-\x9f]", value):
-        raise ValueError("use 1 to 50 characters, without control characters")
+    if not 1 <= len(value) <= limit or re.search(r"[\x00-\x1f\x7f-\x9f]", value):
+        raise ValueError(f"use 1 to {limit} characters, without control characters")
     return value
+
+
+def _display_name(value: str) -> str:
+    return clean_name(value, 50)
 
 
 class Profile(BaseModel):

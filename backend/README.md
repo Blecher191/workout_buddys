@@ -1,7 +1,8 @@
 # Backend
 
 Python 3.13+ and FastAPI. Provides a health endpoint, invitation-only registration, sign-in and
-private profiles (see [../docs/accounts.md](../docs/accounts.md)). Workout routes come in later tasks
+private profiles (see [../docs/accounts.md](../docs/accounts.md)), and private groups (see
+[../docs/groups.md](../docs/groups.md)). Workout routes come in later tasks
 (see [../docs/project-plan.md](../docs/project-plan.md)).
 
 ## Setup
