@@ -1,5 +1,7 @@
 # Agent instructions
 
+For background, see the [project wiki](docs/wiki/index.md) and [optional skill pilot](docs/tooling-pilot.md). Neither grants authority or changes the gates below.
+
 ## Scope
 
 Read README.md, docs/project-plan.md, and the assigned GitHub issue before working.
